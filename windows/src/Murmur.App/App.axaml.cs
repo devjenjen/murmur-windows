@@ -385,11 +385,24 @@ public partial class App : Application
 
             var sw = Stopwatch.StartNew();
             loadingTranscriber = true;
-            transcriber = model.SupportsLivePreview
-                ? await Task.Run(() => new NemotronStreamingTranscriber(ModelLocator.GetDefaultModelDirectory(model)))
-                : string.Equals(model.Id, ModelManifest.WhisperV3Turbo.Id, StringComparison.OrdinalIgnoreCase)
-                    ? await Task.Run(() => new SherpaOnnxWhisperTranscriber(ModelLocator.GetDefaultModelDirectory(model)))
-                    : await Task.Run(() => new SherpaOnnxTranscriber(ModelLocator.GetDefaultModelDirectory(model)));
+            if (model.SupportsLivePreview)
+            {
+                transcriber = await Task.Run(() => new NemotronStreamingTranscriber(ModelLocator.GetDefaultModelDirectory(model)));
+            }
+            else
+            {
+                ITranscriber CreateOfflineTranscriber() =>
+                    string.Equals(model.Id, ModelManifest.WhisperV3Turbo.Id, StringComparison.OrdinalIgnoreCase)
+                        ? new SherpaOnnxWhisperTranscriber(ModelLocator.GetDefaultModelDirectory(model))
+                        : new SherpaOnnxTranscriber(ModelLocator.GetDefaultModelDirectory(model));
+
+                var initial = await Task.Run(CreateOfflineTranscriber);
+                transcriber = new IdleUnloadingTranscriber(
+                    CreateOfflineTranscriber,
+                    initialInstance: initial,
+                    idleTimeout: IdleUnloadingTranscriber.DefaultIdleTimeout,
+                    log: AppLogger.Log);
+            }
             loadingTranscriber = false;
             if (!IsCurrentLoad()) return;
             sw.Stop();

@@ -318,6 +318,11 @@ public sealed class DictationController : IDisposable, IAsyncDisposable
         try
         {
             if (!IsCurrentSession(session)) return;
+            if (_transcriber is IPreloadableTranscriber preloadable)
+            {
+                try { preloadable.WarmUp(); }
+                catch { /* Warm-up failure is surfaced on TranscribeAsync, never blocking capture start. */ }
+            }
             _streamingTranscriber?.BeginSession(ex =>
             {
                 lock (_lock)
