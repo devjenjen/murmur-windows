@@ -8,7 +8,9 @@ namespace Murmur.Speech;
 /// </summary>
 public sealed class SherpaOnnxWhisperTranscriber : ITranscriber
 {
-    private readonly OfflineRecognizer _recognizer;
+    private readonly OfflineRecognizer? _recognizer;
+    private readonly Func<ReadOnlyMemory<float>, string>? _decodeChunkOverride;
+    private readonly Action? _onDispose;
     private readonly Lock _resourceLock = new();
     private bool _disposed;
 
@@ -43,6 +45,12 @@ public sealed class SherpaOnnxWhisperTranscriber : ITranscriber
         _recognizer = new OfflineRecognizer(config);
     }
 
+    internal SherpaOnnxWhisperTranscriber(Func<ReadOnlyMemory<float>, string> decodeChunk, Action? onDispose = null)
+    {
+        _decodeChunkOverride = decodeChunk ?? throw new ArgumentNullException(nameof(decodeChunk));
+        _onDispose = onDispose;
+    }
+
     /// <inheritdoc />
     public Task<string> TranscribeAsync(ReadOnlyMemory<float> audioSamples, CancellationToken cancellationToken = default)
     {
@@ -53,15 +61,24 @@ public sealed class SherpaOnnxWhisperTranscriber : ITranscriber
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 cancellationToken.ThrowIfCancellationRequested();
-                using var stream = _recognizer.CreateStream();
-                var floatArray = audioSamples.ToArray();
-                stream.AcceptWaveform(16000, floatArray);
-
-                _recognizer.Decode(stream);
-                cancellationToken.ThrowIfCancellationRequested();
-                return stream.Result.Text ?? string.Empty;
+                return AudioChunker.DecodeChunks(audioSamples, DecodeChunkLocked, cancellationToken);
             }
         }, cancellationToken);
+    }
+
+    private string DecodeChunkLocked(ReadOnlyMemory<float> chunk)
+    {
+        if (_decodeChunkOverride != null)
+        {
+            return _decodeChunkOverride(chunk);
+        }
+
+        using var stream = _recognizer!.CreateStream();
+        var floatArray = chunk.ToArray();
+        stream.AcceptWaveform(16000, floatArray);
+
+        _recognizer.Decode(stream);
+        return stream.Result.Text ?? string.Empty;
     }
 
     /// <inheritdoc />
@@ -71,7 +88,8 @@ public sealed class SherpaOnnxWhisperTranscriber : ITranscriber
         {
             if (_disposed) return;
             _disposed = true;
-            _recognizer.Dispose();
+            _recognizer?.Dispose();
+            _onDispose?.Invoke();
         }
     }
 }

@@ -162,4 +162,72 @@ public partial class DictationControllerTests
             await controller.DisposalCompletion.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
+
+    private sealed class PreloadableSpyTranscriber : IPreloadableTranscriber
+    {
+        public int WarmUpCalls { get; private set; }
+        public int TranscribeCalls { get; private set; }
+        public bool ThrowOnWarmUp { get; set; }
+
+        public void WarmUp()
+        {
+            WarmUpCalls++;
+            if (ThrowOnWarmUp)
+            {
+                throw new InvalidOperationException("warmup boom");
+            }
+        }
+
+        public Task<string> TranscribeAsync(ReadOnlyMemory<float> audioSamples, CancellationToken cancellationToken = default)
+        {
+            TranscribeCalls++;
+            return Task.FromResult("warmed text");
+        }
+
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task HotkeyPressWarmsUpPreloadableTranscriberBeforeRelease()
+    {
+        var audio = new FakeAudioCapture();
+        var hotkey = new FakeHotkeySource();
+        var transcriber = new PreloadableSpyTranscriber();
+        var injector = new FakeTextInjector();
+        using var controller = new DictationController(audio, hotkey, transcriber, injector, "fake");
+
+        controller.Start();
+        hotkey.Press();
+
+        transcriber.WarmUpCalls.ShouldBe(1);
+        transcriber.TranscribeCalls.ShouldBe(0);
+
+        audio.EmitChunk(new float[160]);
+        hotkey.Release();
+        await WaitForStatusAsync(controller, DictationStatus.Idle);
+
+        transcriber.TranscribeCalls.ShouldBe(1);
+        injector.Injected.Single().ShouldBe("Warmed text.");
+    }
+
+    [Fact]
+    public async Task WarmUpFailureDoesNotBlockCaptureStart()
+    {
+        var audio = new FakeAudioCapture();
+        var hotkey = new FakeHotkeySource();
+        var transcriber = new PreloadableSpyTranscriber { ThrowOnWarmUp = true };
+        var injector = new FakeTextInjector();
+        using var controller = new DictationController(audio, hotkey, transcriber, injector, "fake");
+
+        controller.Start();
+        hotkey.Press();
+
+        transcriber.WarmUpCalls.ShouldBe(1);
+        controller.State.Status.ShouldBe(DictationStatus.Listening);
+
+        audio.EmitChunk(new float[160]);
+        hotkey.Release();
+        await WaitForStatusAsync(controller, DictationStatus.Idle);
+        injector.Injected.Single().ShouldBe("Warmed text.");
+    }
 }
